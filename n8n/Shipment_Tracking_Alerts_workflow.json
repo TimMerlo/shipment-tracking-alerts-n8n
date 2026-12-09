@@ -1,0 +1,422 @@
+{
+  "name": "Shipment Tracking Alerts",
+  "id": "TrackAlerts00001",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "519f4930-0641-40d4-add4-ece1873ba8a7",
+      "name": "Every 30 minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "path": "tracking-check-now",
+        "httpMethod": "GET",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "1e50215a-af8d-4f16-b206-fb711078016c",
+      "name": "Check now (link)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "webhookId": "9a4c1e7b-2f58-4d03-b6a9-8e3f0c5d7b12"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "9db812bd-39a7-4813-b94a-1edcd93cbc64",
+              "name": "supabase_url",
+              "value": "https://YOUR-PROJECT-REF.supabase.co",
+              "type": "string"
+            },
+            {
+              "id": "f110599b-3d07-4079-bbac-d106d58c1f02",
+              "name": "carrier_api_url",
+              "value": "http://localhost:5678/webhook/mock-carrier/track",
+              "type": "string"
+            },
+            {
+              "id": "fd032d56-b95a-4c07-bd57-a8c94bfbafc0",
+              "name": "telegram_chat_id",
+              "value": "YOUR_TELEGRAM_CHAT_ID",
+              "type": "string"
+            },
+            {
+              "id": "2708ff03-a59b-445d-9aa7-8d9f81b931d1",
+              "name": "claude_model",
+              "value": "claude-haiku-5-5",
+              "type": "string"
+            },
+            {
+              "id": "d3fdfb68-e107-40bf-9d52-754d5b62b1dd",
+              "name": "no_movement_hours",
+              "value": 24,
+              "type": "number"
+            },
+            {
+              "id": "41496e9b-59c8-4aba-8611-b4fb3e513973",
+              "name": "delay_tolerance_hours",
+              "value": 2,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "dc6f6125-53e7-4f9b-b6f4-238a29300889",
+      "name": "Config (edit me)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        260,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config (edit me)').first().json.supabase_url }}/rest/v1/tracked_shipments?closed=eq.false&order=awb",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi"
+      },
+      "id": "252c945f-1473-4cb3-a91f-dcefade7e4b0",
+      "name": "Get open shipments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config (edit me)').first().json.carrier_api_url }}?awb={{ encodeURIComponent($json.awb) }}",
+        "options": {}
+      },
+      "id": "03c832ba-7314-461f-a885-5f6ddeb630e7",
+      "name": "Ask carrier",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        780,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Step 1: compare each shipment with the carrier's events and decide which alerts are needed.\n// Every alert has a key without timestamps, so the next run produces the same key and the database\n// can refuse the duplicate (the same alert is never sent twice).\n// --- rules (start) ---\nconst EXCEPTIONS = {\n  CUS:  { severity: 'critical', action: 'Send the missing document to the customs broker today and confirm when it is filed.' },\n  DIS:  { severity: 'critical', action: 'Ask the handler for the damage report and photos, then inform the customer and the insurer.' },\n  OFLD: { severity: 'warning',  action: 'Confirm the new flight with the airline and tell the customer.' },\n};\nconst fmt = t => new Date(t).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';\nfunction checkShipment(s, c, cfg, now) {\n  const alerts = [];\n  const add = (alert_type, alert_key, severity, message, action) => alerts.push({ awb: s.awb, alert_type, alert_key, severity, message, action });\n  const update = { ...s, last_checked_at: new Date(now).toISOString() };\n  if (!c || c.found === false) {\n    add('not_found', 'not_found', 'warning', 'The carrier has no tracking data for this AWB.', 'Check the AWB number with the booking team; it may be a typo.');\n    return { update, alerts };\n  }\n  const events = (c.events || []).filter(e => e && e.code && e.time).sort((a, b) => new Date(a.time) - new Date(b.time));\n  const last = events[events.length - 1];\n  for (const e of events) {\n    const x = EXCEPTIONS[e.code];\n    if (x) add('exception', `${e.code}|${e.location || ''}|${e.flight || ''}`, x.severity,\n      `${e.description || e.code} at ${e.location}${e.flight ? ' (flight ' + e.flight + ')' : ''}, ${fmt(e.time)}${e.remark ? ': ' + e.remark : ''}.`, x.action);\n  }\n  const dlv = events.filter(e => e.code === 'DLV').pop();\n  if (dlv) add('delivered', 'DLV', 'info', `Delivered at ${dlv.location}, ${fmt(dlv.time)}${dlv.remark ? ' (' + dlv.remark + ')' : ''}.`, 'No action needed; the shipment is closed.');\n  const promised = new Date(s.promised_delivery).getTime();\n  const eta = c.eta ? new Date(c.eta).getTime() : null;\n  if (!dlv && eta && eta > promised + cfg.delay_tolerance_hours * 3600e3) {\n    add('delay', new Date(eta).toISOString().slice(0, 10), 'warning',\n      `New ETA ${fmt(eta)} is ${Math.round((eta - promised) / 3600e3)} h later than promised (${fmt(promised)}).`, 'Tell the customer the new delivery time.');\n  }\n  if (!dlv && last) {\n    const idle = (now - new Date(last.time).getTime()) / 3600e3;\n    if (idle > cfg.no_movement_hours) add('no_movement', `${last.code}|${last.location}`, 'warning',\n      `No movement for ${Math.floor(idle)} h. Last event: ${last.description || last.code} at ${last.location}, ${fmt(last.time)}.`,\n      `Call the handler at ${last.location} and ask why the shipment has not moved.`);\n  }\n  if (last) Object.assign(update, { status: last.code, last_event_at: last.time, last_location: last.location });\n  Object.assign(update, { carrier_eta: eta ? new Date(eta).toISOString() : null, closed: !!dlv });\n  return { update, alerts };\n}\n// --- rules (end) ---\nconst cfg = $('Config (edit me)').first().json;\nconst now = Date.now();\nconst ships = $('Get open shipments').all().map(i => i.json).filter(s => s && s.awb);\nconst byAwb = {};\nfor (const i of $input.all()) if (i.json && i.json.awb) byAwb[i.json.awb] = i.json;\nconst updates = [], alerts = [];\nlet carrier_errors = 0;\nfor (const s of ships) {\n  if (!byAwb[s.awb]) { carrier_errors++; continue; }          // carrier API down: try again next run\n  const r = checkShipment(s, byAwb[s.awb], cfg, now);\n  updates.push(r.update); alerts.push(...r.alerts);\n}\nreturn [{ json: { checked: ships.length, carrier_errors, updates, alerts, alert_rows: alerts.map(({ action, ...row }) => row) } }];"
+      },
+      "id": "b4192086-0c35-4667-a6a5-7ad848932a96",
+      "name": "Check rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (edit me)').first().json.supabase_url }}/rest/v1/tracked_shipments?on_conflict=awb",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "resolution=merge-duplicates,return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Check rules').first().json.updates) }}"
+      },
+      "id": "1fc633ec-e4b3-4e54-b911-7da7fc8e839c",
+      "name": "Update shipments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        260,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config (edit me)').first().json.supabase_url }}/rest/v1/tracking_alerts?on_conflict=awb,alert_type,alert_key",
+        "options": {},
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "supabaseApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Prefer",
+              "value": "resolution=ignore-duplicates,return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Check rules').first().json.alert_rows) }}"
+      },
+      "id": "a422217b-9036-433b-9ec4-9336244d3c2f",
+      "name": "Save new alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        220
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Step 2: the database returned only the alerts that are NEW (duplicates were ignored).\n// Nothing new -> stop here, no message. Otherwise prepare the Claude request and a plain fallback text.\nconst fresh = $input.all().map(i => i.json).filter(a => a && a.awb && a.alert_type);\nif (!fresh.length) return [];\nconst rules = $('Check rules').first().json;\nconst ships = Object.fromEntries($('Get open shipments').all().map(i => [i.json.awb, i.json]));\nconst rank = { critical: 0, warning: 1, info: 2 };\nconst items = fresh.map(a => {\n  const s = ships[a.awb] || {};\n  const full = rules.alerts.find(x => x.awb === a.awb && x.alert_type === a.alert_type && x.alert_key === a.alert_key) || {};\n  return { severity: a.severity, awb: a.awb, route: `${s.origin}-${s.destination}`, customer_ref: s.customer_ref, alert: a.alert_type, what_happened: a.message, next_step: full.action || '' };\n}).sort((x, y) => rank[x.severity] - rank[y.severity]);\nconst icon = { critical: '\\u{1F534}', warning: '\\u{1F7E0}', info: '\\u{1F7E2}' };\nconst fallback = items.map(i => `${icon[i.severity]} ${i.awb} ${i.route} (${i.customer_ref})\\n${i.what_happened}\\nNext step: ${i.next_step}`).join('\\n\\n');\nconst cfg = $('Config (edit me)').first().json;\nconst prompt = `You write Telegram alerts for an air cargo export team. Turn the alerts below into one short message.\nRules:\n- Group by shipment, most urgent first. Start each shipment with its colour dot (critical \\u{1F534}, warning \\u{1F7E0}, info \\u{1F7E2}), AWB, route and customer reference on one line.\n- Then say what happened in one or two plain sentences and end with \"Next step:\" and the action.\n- Use only the facts given. Do not invent times, names or causes.\n- Plain text only (no Markdown, no HTML). At most 1500 characters.\n\nAlerts (JSON):\n${JSON.stringify(items, null, 1)}`;\nreturn [{ json: { count: items.length, fallback, llm_body: { model: cfg.claude_model, max_tokens: 2000, messages: [{ role: 'user', content: prompt }] } } }];"
+      },
+      "id": "df8af5e0-d02a-49a9-90d9-0da2c5ff16d1",
+      "name": "Build alert prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "options": {
+          "timeout": 60000
+        },
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_body) }}"
+      },
+      "id": "9b22fbb3-f739-46e8-b00a-210e09629660",
+      "name": "Ask Claude (write alert)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1040,
+        220
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Step 3: use Claude's text; if Claude is not available, send the plain rule-based text instead (never silent).\nconst p = $('Build alert prompt').first().json;\nconst blocks = ($input.first().json.content || []);\nconst ai = (blocks.find(b => b.type === 'text') || {}).text || '';\nconst body = ai.trim() || p.fallback;\nconst text = `Shipment tracking: ${p.count} new alert${p.count === 1 ? '' : 's'}\\n\\n${body}`.slice(0, 4000);\nreturn [{ json: { text, written_by: ai.trim() ? 'claude' : 'rules (fallback)', usage: $input.first().json.usage || null } }];"
+      },
+      "id": "bc1f57a8-d8cb-47b2-8c08-9b1ff0f2134c",
+      "name": "Format message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Config (edit me)').first().json.telegram_chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "110caddd-0c34-42ea-8793-910ca0c16018",
+      "name": "Send alert (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        520,
+        440
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    }
+  ],
+  "connections": {
+    "Config (edit me)": {
+      "main": [
+        [
+          {
+            "node": "Get open shipments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get open shipments": {
+      "main": [
+        [
+          {
+            "node": "Ask carrier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask carrier": {
+      "main": [
+        [
+          {
+            "node": "Check rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check rules": {
+      "main": [
+        [
+          {
+            "node": "Update shipments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update shipments": {
+      "main": [
+        [
+          {
+            "node": "Save new alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save new alerts": {
+      "main": [
+        [
+          {
+            "node": "Build alert prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build alert prompt": {
+      "main": [
+        [
+          {
+            "node": "Ask Claude (write alert)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Claude (write alert)": {
+      "main": [
+        [
+          {
+            "node": "Format message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format message": {
+      "main": [
+        [
+          {
+            "node": "Send alert (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 30 minutes": {
+      "main": [
+        [
+          {
+            "node": "Config (edit me)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check now (link)": {
+      "main": [
+        [
+          {
+            "node": "Config (edit me)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

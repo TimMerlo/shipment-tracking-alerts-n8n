@@ -1,0 +1,54 @@
+{
+  "name": "Mock Carrier API (demo)",
+  "id": "TrackMockAPI0001",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "mock-carrier/track",
+        "httpMethod": "GET",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      },
+      "id": "5f0bf132-7717-4bf8-bdfb-2ec924037a38",
+      "name": "Tracking request",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6f2d8b1a-3c47-4e95-a0b8-5d1e7c9f2a46"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fake carrier tracking data (Caspian Demo Airlines is fictional).\n// Times are relative to \"now\", so the demo looks current on any day.\n// Event codes follow the Cargo-IMP style used by airlines: RCS received, MAN manifested, DEP departed,\n// ARR arrived, NFD consignee notified, DLV delivered, DIS discrepancy, OFLD offloaded, CUS customs hold.\nconst awb = String(($json.query || {}).awb || '').trim();\nconst H = 3600e3, now = Date.now();\nconst t = h => new Date(now + h * H).toISOString();   // h hours from now (negative = in the past)\nconst ev = (code, description, location, h, flight, remark) => ({ code, description, location, time: t(h), ...(flight ? { flight } : {}), ...(remark ? { remark } : {}) });\nconst data = {\n  '999-48100124': { eta: t(26), events: [ev('RCS', 'Received from shipper', 'GYD', -20), ev('MAN', 'Manifested', 'GYD', -12, 'CD101'),\n    ev('DEP', 'Departed', 'GYD', -10, 'CD101'), ev('ARR', 'Arrived', 'IST', -6, 'CD101'), ev('DEP', 'Departed', 'IST', -2, 'CD215')] },\n  '999-48100231': { eta: t(-36), events: [ev('RCS', 'Received from shipper', 'GYD', -50), ev('DEP', 'Departed', 'GYD', -40, 'CD301'),\n    ev('ARR', 'Arrived', 'DXB', -36, 'CD301'), ev('NFD', 'Consignee notified', 'DXB', -30), ev('DLV', 'Delivered to consignee', 'DXB', -3, null, 'Signed by A. Demo')] },\n  '999-48100345': { eta: t(10), events: [ev('RCS', 'Received from shipper', 'GYD', -30), ev('DEP', 'Departed', 'GYD', -20, 'CD401'),\n    ev('ARR', 'Arrived', 'LHR', -14, 'CD401'), ev('CUS', 'Held by customs', 'LHR', -8, null, 'Commercial invoice value missing')] },\n  '999-48100452': { eta: t(52), events: [ev('RCS', 'Received from shipper', 'GYD', -26), ev('MAN', 'Manifested', 'GYD', -22, 'CD101'),\n    ev('OFLD', 'Offloaded', 'GYD', -20, 'CD101', 'Aircraft weight restriction, rebooked on CD103'), ev('DEP', 'Departed', 'GYD', -2, 'CD103')] },\n  '999-48100566': { eta: t(20), events: [ev('RCS', 'Received from shipper', 'GYD', -31)] },\n  '999-48100603': { eta: t(-25), events: [ev('RCS', 'Received from shipper', 'GYD', -40), ev('DEP', 'Departed', 'GYD', -30, 'CD501'),\n    ev('ARR', 'Arrived', 'AMS', -25, 'CD501'), ev('DIS', 'Discrepancy', 'AMS', -20, null, '1 of 3 pieces damaged: crushed corner, contents not checked yet')] },\n};\nif (!data[awb]) return [{ json: { awb, found: false, events: [] } }];\nreturn [{ json: { awb, found: true, carrier: 'Caspian Demo Airlines (mock)', ...data[awb] } }];"
+      },
+      "id": "d788c22c-9a8b-4a85-91cd-8997f1b70ecf",
+      "name": "Carrier data (fake)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Tracking request": {
+      "main": [
+        [
+          {
+            "node": "Carrier data (fake)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
