@@ -95,3 +95,7 @@ The workflow runs about 48 times a day. Claude is called only when there is some
 - Send critical alerts to a separate channel, or call the duty phone at night.
 - A daily summary at 09:00 with every open shipment and its status.
 - Let the team reply "done" in Telegram to mark an alert as handled.
+
+---
+
+Developed by **Teymur Adigozalov** · [GitHub profile](https://github.com/TimMerlo)
