@@ -2,6 +2,14 @@
 
 An n8n workflow that watches open air cargo shipments every 30 minutes. It finds the ones that need attention (customs hold, damage, offload, delay, no movement, wrong AWB) and sends the team **one short Telegram message with the next step for each problem**. The same alert is never sent twice. All shipments, airlines and events in this repository are fictional.
 
+## Demo video (1:39)
+
+https://github.com/user-attachments/assets/94adbba7-1474-4232-85b4-e44a430c700c
+
+Every 30 minutes, n8n checks open shipments, rules flag problems,
+and Claude writes one Telegram alert.
+Automation developed by Teymur Adigozalov. Fake data, AI voice.
+
 ## The problem
 
 In a cargo and parts shipping team, someone has to check the airline tracking pages for every open shipment, many times a day. Most checks show "all fine", so people check less often, and real problems are found late: a shipment held by customs for a missing document, a box offloaded from its flight, a package that has not moved since it was received. When this happens, the customer usually finds out first.
