@@ -4,7 +4,7 @@ An n8n workflow that watches open air cargo shipments every 30 minutes. It finds
 
 ## Demo video (1:39)
 
-https://github.com/user-attachments/assets/94adbba7-1474-4232-85b4-e44a430c700c
+https://github.com/user-attachments/assets/d90964e1-43fc-493c-a48f-2522ea98bb4d
 
 Every 30 minutes, n8n checks open shipments, rules flag problems,
 and Claude writes one Telegram alert.
